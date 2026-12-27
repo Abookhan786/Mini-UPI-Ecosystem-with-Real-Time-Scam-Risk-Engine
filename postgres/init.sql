@@ -1,0 +1,5 @@
+CREATE DATABASE psp_db;
+CREATE DATABASE switch_db;
+CREATE DATABASE bank_a_db;
+CREATE DATABASE bank_b_db;
+

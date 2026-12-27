@@ -1,0 +1,2 @@
+"""Mock NPCI Switch package."""
+

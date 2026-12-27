@@ -1,0 +1,174 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-upi_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-upi_secret_pass}
+      POSTGRES_DB: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-upi_admin}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  bank-a:
+    build:
+      context: .
+      dockerfile: services/bank/Dockerfile
+    environment:
+      BANK_CODE: BANKA
+      BANK_VPA_SUFFIX: banka
+      BANK_IFSC: BNKA0000001
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-upi_admin}:${POSTGRES_PASSWORD:-upi_secret_pass}@postgres:5432/bank_a_db
+      REDIS_URL: redis://redis:6379/0
+      HMAC_SECRET: ${HMAC_SECRET_SWITCH_BANK_A:-hmac-switch-banka-secret-1a2b3c4d5e6f}
+      HMAC_SECRET_PSP: ${HMAC_SECRET_PSP_BANK:-hmac-psp-bank-secret-7a8b9c0d1e2f}
+      HMAC_MAX_SKEW_SECONDS: ${HMAC_MAX_SKEW_SECONDS:-60}
+    ports:
+      - "8001:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  bank-b:
+    build:
+      context: .
+      dockerfile: services/bank/Dockerfile
+    environment:
+      BANK_CODE: BANKB
+      BANK_VPA_SUFFIX: bankb
+      BANK_IFSC: BNKB0000002
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-upi_admin}:${POSTGRES_PASSWORD:-upi_secret_pass}@postgres:5432/bank_b_db
+      REDIS_URL: redis://redis:6379/0
+      HMAC_SECRET: ${HMAC_SECRET_SWITCH_BANK_B:-hmac-switch-bankb-secret-6f5e4d3c2b1a}
+      HMAC_SECRET_PSP: ${HMAC_SECRET_PSP_BANK:-hmac-psp-bank-secret-7a8b9c0d1e2f}
+      HMAC_MAX_SKEW_SECONDS: ${HMAC_MAX_SKEW_SECONDS:-60}
+    ports:
+      - "8002:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  switch:
+    build:
+      context: .
+      dockerfile: services/switch/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-upi_admin}:${POSTGRES_PASSWORD:-upi_secret_pass}@postgres:5432/switch_db
+      REDIS_URL: redis://redis:6379/0
+      BANK_A_URL: http://bank-a:8000
+      BANK_B_URL: http://bank-b:8000
+      HMAC_SECRET_PSP_SWITCH: ${HMAC_SECRET_PSP_SWITCH:-hmac-psp-switch-secret-9f8e7d6c5b4a}
+      HMAC_SECRET_SWITCH_BANK_A: ${HMAC_SECRET_SWITCH_BANK_A:-hmac-switch-banka-secret-1a2b3c4d5e6f}
+      HMAC_SECRET_SWITCH_BANK_B: ${HMAC_SECRET_SWITCH_BANK_B:-hmac-switch-bankb-secret-6f5e4d3c2b1a}
+      HMAC_MAX_SKEW_SECONDS: ${HMAC_MAX_SKEW_SECONDS:-60}
+    ports:
+      - "8003:8000"
+    depends_on:
+      bank-a:
+        condition: service_healthy
+      bank-b:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  psp:
+    build:
+      context: .
+      dockerfile: services/psp/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-upi_admin}:${POSTGRES_PASSWORD:-upi_secret_pass}@postgres:5432/psp_db
+      REDIS_URL: redis://redis:6379/0
+      SWITCH_URL: http://switch:8000
+      BANK_A_URL: http://bank-a:8000
+      BANK_B_URL: http://bank-b:8000
+      JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-in-production-32chars}
+      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
+      REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-86400}
+      HMAC_SECRET_PSP_SWITCH: ${HMAC_SECRET_PSP_SWITCH:-hmac-psp-switch-secret-9f8e7d6c5b4a}
+      HMAC_SECRET_PSP_BANK: ${HMAC_SECRET_PSP_BANK:-hmac-psp-bank-secret-7a8b9c0d1e2f}
+      COOLING_OFF_SECONDS: ${COOLING_OFF_SECONDS:-15}
+      RISK_ENGINE_MODE: ${RISK_ENGINE_MODE:-hybrid}
+      LOGIN_RATE_LIMIT_PER_MIN: ${LOGIN_RATE_LIMIT_PER_MIN:-30}
+      REGISTER_RATE_LIMIT_PER_MIN: ${REGISTER_RATE_LIMIT_PER_MIN:-5000}
+      PAY_RATE_LIMIT_PER_MIN: ${PAY_RATE_LIMIT_PER_MIN:-120}
+    ports:
+      - "8000:8000"
+    depends_on:
+      switch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  upi-app:
+    build:
+      context: frontend/upi-app
+      dockerfile: Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      psp:
+        condition: service_healthy
+
+  analyst-dashboard:
+    build:
+      context: frontend/analyst-dashboard
+      dockerfile: Dockerfile
+    ports:
+      - "3001:80"
+    depends_on:
+      psp:
+        condition: service_healthy
+
+  simulator:
+    profiles: ["sim"]
+    build:
+      context: .
+      dockerfile: simulator/Dockerfile
+    environment:
+      PSP_URL: http://psp:8000
+      BANK_A_URL: http://bank-a:8000
+      BANK_B_URL: http://bank-b:8000
+      HMAC_SECRET_PSP_BANK: ${HMAC_SECRET_PSP_BANK:-hmac-psp-bank-secret-7a8b9c0d1e2f}
+    depends_on:
+      psp:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+
